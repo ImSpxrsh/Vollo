@@ -6,11 +6,12 @@ const KEEP := 15
 const VERSION := 1
 
 static var pending: Dictionary = {}
+static var storage_dir := DIR
 
 static func save(data: Dictionary) -> String:
-	DirAccess.make_dir_recursive_absolute(DIR)
+	DirAccess.make_dir_recursive_absolute(storage_dir)
 	var stamp := Time.get_datetime_string_from_system(false, true).replace(":", "-").replace(" ", "_")
-	var path := "%s/%s_%d.replay" % [DIR, stamp, Time.get_ticks_msec() % 1000]
+	var path := "%s/%s_%d.replay" % [storage_dir, stamp, Time.get_ticks_msec() % 1000]
 	data.version = VERSION
 	data.saved_at = Time.get_datetime_string_from_system(false, true)
 	var f := FileAccess.open_compressed(path, FileAccess.WRITE, FileAccess.COMPRESSION_DEFLATE)
@@ -34,12 +35,12 @@ static func load_replay(path: String) -> Dictionary:
 
 static func list() -> Array:
 	var out: Array = []
-	var dir := DirAccess.open(DIR)
+	var dir := DirAccess.open(storage_dir)
 	if dir == null:
 		return out
 	for file in dir.get_files():
 		if file.ends_with(".replay"):
-			out.append("%s/%s" % [DIR, file])
+			out.append("%s/%s" % [storage_dir, file])
 	out.sort()
 	out.reverse()
 	return out

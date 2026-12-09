@@ -30,6 +30,10 @@ func setup(ball_nodes: Array, gen: Node, mode: String, names: Array) -> void:
 		"result": "",
 		"distances": [],
 	}
+	if mode == "story":
+		data.story_chapter = GameManager.story_chapter
+	if not GameManager.versus:
+		data.skins = [SaveManager.equipped_skin()]
 	for i in balls.size():
 		var ps := GameManager.player(i)
 		ps.item_placed.connect(_on_item_placed.bind(i))
@@ -82,6 +86,10 @@ func _on_stomped(pos: Vector2, _bonus: int, p: int) -> void:
 		data.stomps.append([_t, p, pos.x, pos.y])
 
 func _on_run_over(distance: int, _best: int, _is_new_best: bool, _bounces: int) -> void:
+	if GameManager.admin_run:
+		_running = false
+		balls.clear()
+		return
 	_finish(["%d m" % distance], [distance])
 
 func _on_versus_over(winner: int, distances: Array) -> void:

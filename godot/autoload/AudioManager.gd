@@ -2,8 +2,7 @@ extends Node
 
 const MIX_RATE := 22050
 const VOICES := 8
-const BACKGROUND_MUSIC := "res://assets/audio/voll_background.mp3"
-const MUSIC_VOLUME_DB := -13.0 + 5.1
+const SoundtrackPlayer := preload("res://autoload/soundtrack_player.gd")
 const LOWPASS_HZ := 6500.0
 const EDGE_FADE := 0.003
 const BUILD_BUDGET_USEC := 3000
@@ -14,7 +13,7 @@ var _recipes := {}
 var _pending: Array[String] = []
 var _players: Array[AudioStreamPlayer] = []
 var _next := 0
-var _music_player: AudioStreamPlayer
+var soundtrack: SoundtrackPlayer
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -24,7 +23,9 @@ func _ready() -> void:
 		add_child(p)
 		_players.append(p)
 	_define_sounds()
-	_start_background_music()
+	soundtrack = SoundtrackPlayer.new()
+	soundtrack.name = "VollBackgroundMusic"
+	add_child(soundtrack)
 
 func _process(_delta: float) -> void:
 	var start := Time.get_ticks_usec()
@@ -32,20 +33,6 @@ func _process(_delta: float) -> void:
 		_get_stream(_pending.pop_front())
 	if _pending.is_empty():
 		set_process(false)
-
-func _start_background_music() -> void:
-	if not ResourceLoader.exists(BACKGROUND_MUSIC):
-		return
-	var music := load(BACKGROUND_MUSIC)
-	if music is AudioStreamMP3:
-		(music as AudioStreamMP3).loop = true
-	_music_player = AudioStreamPlayer.new()
-	_music_player.name = "VollBackgroundMusic"
-	_music_player.stream = music
-	_music_player.volume_db = MUSIC_VOLUME_DB
-	_music_player.bus = &"Music" if AudioServer.get_bus_index("Music") >= 0 else &"Master"
-	add_child(_music_player)
-	_music_player.play()
 
 func play(sfx_name: String, pitch_jitter := 0.06, volume_db := 0.0, pitch := 1.0) -> void:
 	var stream := _get_stream(sfx_name)

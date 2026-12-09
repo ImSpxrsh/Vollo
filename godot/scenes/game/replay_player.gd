@@ -28,6 +28,7 @@ var _lead: Node2D
 var _trail: Node2D
 var _generator: Node2D
 var _sprites: Array[Sprite2D] = []
+var _skin_trails: Array[Line2D] = []
 var _tags: Array[Label] = []
 var _camera: Camera2D
 var _hud_labels: Array[Label] = []
@@ -36,6 +37,7 @@ var _status: Label
 var _end_panel: Control
 var _back: TextureRect
 var _theme := 0
+var _story_theme := -1
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -47,6 +49,10 @@ func _ready() -> void:
 		return
 	_frames = data.frames
 	_players = (data.names as Array).size()
+	var chapter := int(data.get("story_chapter", -1))
+	if data.get("mode") == "story" and StoryCampaign.has_chapter(chapter):
+		_story_theme = posmod(chapter, BACKGROUNDS.size())
+		_theme = _story_theme
 	GameManager.custom_map = data.get("map", {})
 	_build_world()
 	_build_hud()
@@ -58,7 +64,7 @@ func _build_world() -> void:
 	add_child(back_layer)
 	var back := TextureRect.new()
 	_back = back
-	back.texture = BACKGROUNDS[0]
+	back.texture = BACKGROUNDS[_theme]
 	back.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	back.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	back.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
@@ -90,9 +96,12 @@ func _build_world() -> void:
 	_generator.set("other_ball_path", _lead.get_path())
 	world.add_child(_generator)
 	for i in _players:
+		var variety := String(data.varieties[i])
+		var skin := VollSkin.from_replay(data, i)
 		var s := Sprite2D.new()
-		var tex := UiArt.load_texture(SaveManager.get_variety_texture_path(String(data.varieties[i])))
+		var tex := UiArt.load_texture(VollSkin.texture_path(variety, skin))
 		s.texture = tex
+		s.self_modulate = VollSkin.tint(skin)
 		if tex:
 			s.scale = Vector2.ONE * (SPRITE_SIZE / maxf(tex.get_width(), tex.get_height()))
 		s.z_index = 10
@@ -100,6 +109,13 @@ func _build_world() -> void:
 			s.modulate = Color(1, 1, 1, 0.92)
 		world.add_child(s)
 		_sprites.append(s)
+		var line: Line2D
+		if not skin.is_empty() and skin.trail != "off" and not SaveManager.reduce_motion:
+			line = Line2D.new()
+			VollSkin.style_trail(line, skin, VollSkin.body_color(SaveManager.get_variety_color(variety), skin))
+			line.z_index = s.z_index - 1
+			world.add_child(line)
+		_skin_trails.append(line)
 		var tag := Label.new()
 		tag.text = String(data.names[i])
 		tag.add_theme_font_size_override("font_size", 22)
@@ -199,6 +215,7 @@ func _apply_frame(t: float) -> void:
 		_sprites[i].global_position = pos
 		_sprites[i].rotation = lerpf(a[o + 2], b[o + 2], k)
 		var dead := int(a[o + 3]) == 1
+		_update_skin_trail(_skin_trails[i], pos, dead)
 		_sprites[i].modulate.a = 0.45 if dead else 1.0
 		_tags[i].global_position = pos + Vector2(-20, -84)
 		var hearts := "♥".repeat(maxi(0, int(a[o + 5])))
@@ -212,7 +229,7 @@ func _apply_frame(t: float) -> void:
 	var best_dist := 0
 	for i in _players:
 		best_dist = maxi(best_dist, int(a[1 + i * STRIDE + 4]))
-	var theme := posmod(int(best_dist / GameManager.LEVEL_LENGTH_METRES), BACKGROUNDS.size())
+	var theme := _story_theme if _story_theme >= 0 else posmod(int(best_dist / GameManager.LEVEL_LENGTH_METRES), BACKGROUNDS.size())
 	if theme != _theme:
 		_theme = theme
 		var tw := _back.create_tween()
@@ -235,6 +252,23 @@ func _apply_frame(t: float) -> void:
 	_bar.value = t
 	if t >= float(data.get("duration", 0.0)) and _frame_i >= _frames.size() - 2:
 		_finish()
+
+func _update_skin_trail(line: Line2D, pos: Vector2, dead: bool) -> void:
+	if line == null:
+		return
+	if dead:
+		line.clear_points()
+		return
+	var count := line.get_point_count()
+	if count > 0:
+		var gap := line.get_point_position(count - 1).distance_to(pos)
+		if gap < 6.0:
+			return
+		if gap > 200.0:
+			line.clear_points()
+	line.add_point(pos)
+	if line.get_point_count() > 24:
+		line.remove_point(0)
 
 func _spawn_piece(row: Array) -> void:
 	var item := int(row[2])

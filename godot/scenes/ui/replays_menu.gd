@@ -5,7 +5,7 @@ signal closed
 const C_PANEL := Color(0.2, 0.11, 0.05, 0.96)
 const C_ROW := Color(0.29, 0.17, 0.08, 1.0)
 const C_GOLD := Color("FFD166")
-const MODE_NAMES := {"solo": "SOLO RUN", "map": "CUSTOM MAP", "versus": "2-PLAYER", "bot": "VS BOT", "watch": "BOT vs BOT"}
+const MODE_NAMES := {"solo": "SOLO RUN", "map": "CUSTOM MAP", "story": "STORY", "versus": "2-PLAYER", "bot": "VS BOT", "watch": "BOT vs BOT"}
 
 var _list: VBoxContainer
 var _empty: Label
@@ -88,9 +88,12 @@ func _make_row(data: Dictionary) -> Control:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 12)
 	row.add_child(h)
-	for v: String in data.get("varieties", []):
+	var varieties: Array = data.get("varieties", [])
+	for i in varieties.size():
+		var skin := VollSkin.from_replay(data, i)
 		var ball := TextureRect.new()
-		ball.texture = UiArt.load_texture(SaveManager.get_variety_texture_path(v))
+		ball.texture = UiArt.load_texture(VollSkin.texture_path(String(varieties[i]), skin))
+		ball.self_modulate = VollSkin.tint(skin)
 		ball.custom_minimum_size = Vector2(40, 40)
 		ball.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		ball.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED

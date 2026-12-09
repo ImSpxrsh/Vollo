@@ -42,7 +42,7 @@ const AWARDS := [
 	{"id": "legend", "name": "Legend", "desc": "Roll 400 m in one run", "stat": "best_distance", "target": 400},
 ]
 const STAT_KEYS := ["total_bounces", "total_coins", "total_stomps", "total_shield_saves", "runs_played",
-		"best_distance", "best_combo", "best_run_coins", "best_level", "tutorial_done", "maps_cleared"]
+		"best_distance", "best_combo", "best_run_coins", "best_level", "tutorial_done", "maps_cleared", "story_completed"]
 
 var high_score := 0
 var total_bounces := 0
@@ -53,6 +53,7 @@ var coins_spent := 0
 var upgrades: Array[String] = []
 var unlocked_varieties: Array[String] = ["yellow"]
 var selected_variety := "yellow"
+var _skin := {}
 var new_variety_unlocks: Array[String] = []
 var run_awards: Array[String] = []
 var screen_shake_intensity := 1.0
@@ -181,7 +182,7 @@ func get_variety_name(variety_id: String) -> String:
 	return String(get_variety(variety_id).name)
 
 func get_variety_texture_path(variety_id := selected_variety, dead := false) -> String:
-	return "res://assets/art/variety_%s%s.png" % [String(get_variety(variety_id).id), "_dead" if dead else ""]
+	return VollSkin.texture_path(String(get_variety(variety_id).id), {}, dead)
 
 func get_variety_requirement(variety_id: String) -> String:
 	var award := get_award(String(get_variety(variety_id).award))
@@ -216,6 +217,20 @@ func add_coins(amount: int) -> void:
 	stats.total_coins = total_stars
 	save_data()
 
+func story_completed() -> int:
+	return clampi(int(stats.get("story_completed", 0)), 0, StoryCampaign.CHAPTERS.size())
+
+func complete_story_chapter(chapter: int, run_coins: int) -> int:
+	var completed := story_completed()
+	if chapter > completed or not StoryCampaign.has_chapter(chapter):
+		return 0
+	var reward := 0
+	if chapter == completed:
+		stats.story_completed = completed + 1
+		reward = int(StoryCampaign.CHAPTERS[chapter].reward)
+	add_coins(reward + run_coins)
+	return reward
+
 func coin_balance() -> int:
 	return maxi(0, total_stars - coins_spent)
 
@@ -223,7 +238,17 @@ func get_upgrade(upgrade_id: String) -> Dictionary:
 	for u: Dictionary in UPGRADES:
 		if String(u.id) == upgrade_id:
 			return u
-	return {}
+	return VollSkin.purchase_info(upgrade_id)
+
+func _cosmetics_cost(purchases: Array) -> int:
+	var cost := 0
+	var counted: Dictionary = {}
+	for purchase: Variant in purchases:
+		var id := str(purchase)
+		if not counted.has(id):
+			cost += int(VollSkin.purchase_info(id).get("cost", 0))
+			counted[id] = true
+	return cost
 
 func has_upgrade(upgrade_id: String) -> bool:
 	return upgrades.has(upgrade_id)
@@ -240,6 +265,27 @@ func buy_upgrade(upgrade_id: String) -> bool:
 	save_data()
 	settings_changed.emit()
 	return true
+
+func equipped_skin() -> Dictionary:
+	return VollSkin.normalize(_skin)
+
+func equip_skin(value: Dictionary) -> bool:
+	var next := VollSkin.normalize(value)
+	if next != _owned_skin(next):
+		return false
+	if _skin != next:
+		_skin = next
+		save_data()
+		settings_changed.emit()
+	return true
+
+func _owned_skin(value: Variant) -> Dictionary:
+	var skin := VollSkin.normalize(value)
+	if not has_upgrade(VollSkin.PAINT_KIT.id):
+		skin.paint = ""
+	if int(VollSkin.trail_info(skin.trail).cost) > 0 and not has_upgrade(skin.trail):
+		skin.trail = "classic"
+	return skin
 
 func set_gameplay_settings(shake: float, hitstop: bool) -> void:
 	screen_shake_intensity = clampf(shake, 0.0, 1.0)
@@ -270,6 +316,7 @@ func save_data() -> void:
 	cfg.set_value("progress", "unlocked_varieties", unlocked_varieties)
 	cfg.set_value("progress", "new_varieties", new_variety_unlocks)
 	cfg.set_value("progress", "selected_variety", selected_variety)
+	cfg.set_value("progress", "skin", _skin)
 	cfg.set_value("settings", "screen_shake_intensity", screen_shake_intensity)
 	cfg.set_value("settings", "hitstop_enabled", hitstop_enabled)
 	cfg.set_value("settings", "high_contrast_hazards", high_contrast_hazards)
@@ -295,6 +342,7 @@ func progress_snapshot() -> Dictionary:
 		"upgrades": upgrades.duplicate(),
 		"unlocked_varieties": unlocked_varieties.duplicate(),
 		"selected_variety": selected_variety,
+		"skin": _skin.duplicate(),
 	}
 
 ## Merges account progress into this device: counters keep the larger value,
@@ -306,7 +354,10 @@ func merge_progress(cloud: Dictionary) -> bool:
 	high_score = maxi(high_score, int(cloud.get("high_score", 0)))
 	total_bounces = maxi(total_bounces, int(cloud.get("total_bounces", 0)))
 	total_stars = maxi(total_stars, int(cloud.get("total_stars", 0)))
-	coins_spent = maxi(coins_spent, int(cloud.get("coins_spent", 0)))
+	var cloud_upgrades: Variant = cloud.get("upgrades", [])
+	var purchases: Array = cloud_upgrades if cloud_upgrades is Array else []
+	var local_upgrade_spend := coins_spent - _cosmetics_cost(upgrades)
+	var cloud_upgrade_spend := int(cloud.get("coins_spent", 0)) - _cosmetics_cost(purchases)
 	var cloud_stats: Variant = cloud.get("stats", {})
 	if cloud_stats is Dictionary:
 		for key: String in STAT_KEYS:
@@ -316,15 +367,19 @@ func merge_progress(cloud: Dictionary) -> bool:
 	for id: Variant in cloud.get("earned_awards", []):
 		if not get_award(String(id)).is_empty() and not earned_awards.has(String(id)):
 			earned_awards.append(String(id))
-	for id: Variant in cloud.get("upgrades", []):
+	for id: Variant in purchases:
 		if not get_upgrade(String(id)).is_empty() and not upgrades.has(String(id)):
 			upgrades.append(String(id))
+	coins_spent = maxi(0, maxi(local_upgrade_spend, cloud_upgrade_spend)) + _cosmetics_cost(upgrades)
 	for id: Variant in cloud.get("unlocked_varieties", []):
 		if _is_variety(String(id)) and not unlocked_varieties.has(String(id)):
 			unlocked_varieties.append(String(id))
 	var picked := String(cloud.get("selected_variety", ""))
 	if selected_variety == "yellow" and unlocked_varieties.has(picked):
 		selected_variety = picked
+	var cloud_skin: Variant = cloud.get("skin", {})
+	if _skin.is_empty() and cloud_skin is Dictionary and not cloud_skin.is_empty():
+		_skin = _owned_skin(cloud_skin)
 	var changed := JSON.stringify(progress_snapshot()) != before
 	if changed:
 		save_data()
@@ -357,6 +412,8 @@ func load_data() -> void:
 	coins_spent = int(cfg.get_value("progress", "coins_spent", 0))
 	var bought: Array = cfg.get_value("progress", "upgrades", [])
 	upgrades.assign(bought)
+	var saved_skin: Variant = cfg.get_value("progress", "skin", {})
+	_skin = _owned_skin(saved_skin) if saved_skin is Dictionary and not saved_skin.is_empty() else {}
 	var varieties: Array = cfg.get_value("progress", "unlocked_varieties", ["yellow"])
 	unlocked_varieties.assign(varieties)
 	if not unlocked_varieties.has("yellow"):
@@ -384,6 +441,7 @@ func reset_progress() -> void:
 	upgrades.clear()
 	unlocked_varieties.assign(["yellow"])
 	selected_variety = "yellow"
+	_skin.clear()
 	new_variety_unlocks.clear()
 	save_data()
 

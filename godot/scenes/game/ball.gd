@@ -13,6 +13,7 @@ const FALL_LIMIT_Y := 760.0
 const TRAMPOLINE_VELOCITY := -650.0
 const RAMP_UP_VELOCITY := -390.0
 const TRAIL_POINTS := 24
+const TRAIL_SPACING := 10.0
 const SUNNY := Color("FFD84A")
 const SHIELDED := Color("4CC9FF")
 const BOOST_TIME := 1.6
@@ -41,6 +42,7 @@ var start_x := 0.0
 var private_visibility := 0
 var variety_id := "yellow"
 var variety_color := SUNNY
+var skin: Dictionary
 var boost_left := 0.0
 
 var _pending_vy := NAN
@@ -59,6 +61,8 @@ var _shield_ring: Line2D
 var _squash_tween: Tween
 var _last_vertical_velocity := 0.0
 var _was_grounded := false
+var _trail_sample := Vector2.INF
+var _admin_visible := false
 
 @onready var visual: Node2D = $Visual
 @onready var trail: Line2D = $Trail
@@ -67,7 +71,8 @@ var _was_grounded := false
 func _ready() -> void:
 	start_x = global_position.x
 	variety_id = GameManager.versus_varieties[player_index] if GameManager.versus else SaveManager.selected_variety
-	variety_color = SaveManager.get_variety_color(variety_id)
+	skin = {} if GameManager.versus else SaveManager.equipped_skin()
+	variety_color = VollSkin.body_color(SaveManager.get_variety_color(variety_id), skin)
 	collision_layer = WorldConst.LAYER_BALL
 	collision_mask = WorldConst.LAYER_WORLD | WorldConst.LAYER_HAZARD
 	continuous_cd = RigidBody2D.CCD_MODE_CAST_SHAPE
@@ -110,6 +115,9 @@ func _physics_process(delta: float) -> void:
 		_ghost_left = maxf(0.0, _ghost_left - delta)
 		if _ghost_left <= 0.0:
 			_set_ghost(false)
+	if _admin_visible != GameManager.admin_active:
+		_admin_visible = GameManager.admin_active
+		_set_ghost(_ghost_left > 0.0)
 	_item_cooldown = maxf(0.0, _item_cooldown - delta)
 	_stomp_charge = maxf(0.0, _stomp_charge - delta)
 	if boost_left > 0.0:
@@ -152,7 +160,7 @@ func _process(delta: float) -> void:
 		if has_shield:
 			_shield_ring.rotation -= delta * 1.7
 			_shield_ring.modulate.a = 0.68 + 0.25 * sin(Time.get_ticks_msec() * 0.006)
-	visual.modulate.a = 0.35 if (boost_left <= 0.0 and _invuln_left > 0.0 and int(_invuln_left * 18.0) % 2 == 0) else 1.0
+	visual.modulate.a = 0.35 if (not SaveManager.reduce_motion and boost_left <= 0.0 and _invuln_left > 0.0 and int(_invuln_left * 18.0) % 2 == 0) else 1.0
 	_update_trail()
 
 func bounce(vy: float) -> void:
@@ -179,7 +187,7 @@ func bounce(vy: float) -> void:
 	GameManager.hitstop(0.025)
 
 func kill() -> void:
-	if dead or _invuln_left > 0.0 or boost_left > 0.0 or not GameManager.is_alive(player_index):
+	if dead or GameManager.admin_active or _invuln_left > 0.0 or boost_left > 0.0 or not GameManager.is_alive(player_index):
 		return
 	if has_shield:
 		_consume_shield()
@@ -245,7 +253,7 @@ func _take_hit(hearts_left: int) -> void:
 ## While ghosting, solid hazards (red walls) stop colliding with the ball;
 ## spikes and enemies are already ignored because kill() checks _invuln_left.
 func _set_ghost(on: bool) -> void:
-	if on:
+	if on or GameManager.admin_active:
 		collision_mask &= ~WorldConst.LAYER_HAZARD
 	else:
 		collision_mask |= WorldConst.LAYER_HAZARD
@@ -261,15 +269,14 @@ func teleport(pos: Vector2) -> void:
 	_set_ghost(false)
 	_invuln_left = 0.6
 	_stomp_charge = 0.0
-	if trail:
-		trail.clear_points()
+	_clear_trail()
 
 func _fall_out() -> void:
 	if dead or not GameManager.is_alive(player_index):
 		return
 	# Falling while still blinking from a hit is part of that same mistake:
 	# bounce back without taking a second heart.
-	var free_rescue := _ghost_left > 0.0
+	var free_rescue := _ghost_left > 0.0 or GameManager.admin_active
 	var left: int = GameManager.player(player_index).health
 	if not free_rescue:
 		versus_speed_change(0.0, VS_HIT_SPEED_MULT)
@@ -283,6 +290,9 @@ func _fall_out() -> void:
 	_pending_y = RESCUE_Y
 	_pending_vy = -120.0
 	linear_velocity.y = -120.0
+	_clear_trail()
+	if GameManager.admin_active:
+		return
 	AudioManager.play("hurt", 0.04, -4.0, 1.2)
 	GameManager.add_trauma(0.35)
 	_popup("BOUNCE BACK!  %d %s LEFT" % [left, "HEART" if left == 1 else "HEARTS"], Color("7CE0FF"))
@@ -291,7 +301,7 @@ func _fall_out() -> void:
 func _update_hurt_look(hearts_left: int) -> void:
 	if _body_sprite == null or hearts_left != 1:
 		return
-	var cracked := UiArt.load_texture(SaveManager.get_variety_texture_path(variety_id, true))
+	var cracked := UiArt.load_texture(VollSkin.texture_path(variety_id, skin, true))
 	if cracked:
 		_body_sprite.texture = cracked
 		_body_sprite.scale = Vector2.ONE * (SPRITE_DIAMETER * 1.12 / maxf(cracked.get_width(), 1.0))
@@ -315,17 +325,18 @@ func _popup(text: String, color: Color) -> void:
 
 func _die() -> void:
 	dead = true
+	_clear_trail()
 	if GameManager.versus:
 		set_deferred("freeze", true)
 	if _body_sprite:
-		var dead_tex := UiArt.load_texture(SaveManager.get_variety_texture_path(variety_id, true))
+		var dead_tex := UiArt.load_texture(VollSkin.texture_path(variety_id, skin, true))
 		if dead_tex:
 			_body_sprite.texture = dead_tex
 			_body_sprite.scale = Vector2.ONE * (SPRITE_DIAMETER * 1.15 / maxf(dead_tex.get_width(), 1.0))
 		_form_root.rotation = 0.0
 	_burst(global_position, WorldConst.C_HAZARD, 30, 420.0, 0.75, true)
 	_pop_sprite(DEATH_PIECES, global_position, 0.5, true)
-	_stretch(Vector2(1.38, 0.62))
+	_stretch(Vector2(1.38, 0.62), true)
 	AudioManager.play("death")
 	died.emit()
 	GameManager.end_run(player_index)
@@ -426,11 +437,12 @@ func _build_visual() -> void:
 	_boost_glow.visible = false
 	visual.add_child(_boost_glow)
 	visual.move_child(_boost_glow, 0)
-	var tex := UiArt.load_texture(SaveManager.get_variety_texture_path(variety_id))
+	var tex := UiArt.load_texture(VollSkin.texture_path(variety_id, skin))
 	if tex:
 		_body_sprite = Sprite2D.new()
 		_body_sprite.name = "Body"
 		_body_sprite.texture = tex
+		_body_sprite.self_modulate = VollSkin.tint(skin)
 		_body_sprite.scale = Vector2.ONE * (SPRITE_DIAMETER / maxf(tex.get_width(), 1.0))
 		_form_root.add_child(_body_sprite)
 	else:
@@ -447,25 +459,33 @@ func _build_visual() -> void:
 	visual.add_child(_shield_ring)
 
 func _pop_sprite(tex: Texture2D, pos: Vector2, size_scale: float, always := false) -> void:
+	if SaveManager.reduce_motion:
+		return
 	var fx := Sprite2D.new()
 	fx.texture = tex
-	fx.global_position = pos
 	fx.scale = Vector2.ONE * size_scale * 0.6
 	fx.z_index = 5
 	fx.process_mode = Node.PROCESS_MODE_ALWAYS if always else Node.PROCESS_MODE_INHERIT
+	if private_visibility != 0:
+		fx.visibility_layer = private_visibility
 	get_parent().add_child(fx)
+	fx.global_position = pos
 	var tw := fx.create_tween().set_parallel(true)
 	if always:
-		tw.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+		tw.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_ignore_time_scale(true)
 	tw.tween_property(fx, "scale", Vector2.ONE * size_scale * 1.25, 0.45).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.tween_property(fx, "modulate:a", 0.0, 0.45).set_delay(0.12)
 	tw.chain().tween_callback(fx.queue_free)
 
-func _stretch(value: Vector2) -> void:
+func _stretch(value: Vector2, always := false) -> void:
+	if SaveManager.reduce_motion:
+		return
 	if _squash_tween and _squash_tween.is_valid():
 		_squash_tween.kill()
 	visual.scale = value
 	_squash_tween = create_tween()
+	if always:
+		_squash_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_ignore_time_scale(true)
 	_squash_tween.tween_property(visual, "scale", Vector2.ONE, 0.3).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT)
 
 func _land_squash(impact_velocity: float) -> void:
@@ -473,7 +493,10 @@ func _land_squash(impact_velocity: float) -> void:
 	_stretch(Vector2(1.0 + amount, 1.0 - amount))
 
 func _burst(pos: Vector2, color: Color, amount: int, velocity: float, life: float, always := false) -> void:
+	if SaveManager.reduce_motion:
+		return
 	var particles := CPUParticles2D.new()
+	particles.emitting = false
 	particles.one_shot = true
 	particles.explosiveness = 1.0
 	particles.amount = amount
@@ -486,28 +509,39 @@ func _burst(pos: Vector2, color: Color, amount: int, velocity: float, life: floa
 	particles.scale_amount_min = 3.0
 	particles.scale_amount_max = 7.0
 	particles.color = color
+	if private_visibility != 0:
+		particles.visibility_layer = private_visibility
 	particles.process_mode = Node.PROCESS_MODE_ALWAYS if always else Node.PROCESS_MODE_INHERIT
+	particles.finished.connect(particles.queue_free)
 	get_parent().add_child(particles)
 	particles.global_position = pos
 	particles.emitting = true
-	particles.finished.connect(particles.queue_free)
 
 func _setup_trail() -> void:
 	trail.top_level = true
-	trail.global_position = Vector2.ZERO
-	trail.width = RADIUS * 0.72
+	trail.global_transform = Transform2D.IDENTITY
 	trail.joint_mode = Line2D.LINE_JOINT_ROUND
-	var gradient := Gradient.new()
-	gradient.set_color(0, Color(variety_color, 0.0))
-	gradient.set_color(1, Color(variety_color, 0.42))
-	trail.gradient = gradient
+	VollSkin.style_trail(trail, skin, variety_color)
+
+func _clear_trail() -> void:
+	trail.clear_points()
+	_trail_sample = Vector2.INF
 
 func _update_trail() -> void:
-	if dead:
-		if trail.get_point_count() > 0:
-			trail.remove_point(0)
+	if dead or SaveManager.reduce_motion or not trail.visible:
+		_clear_trail()
 		return
-	trail.add_point(global_position)
+	var point := global_position
+	if _trail_sample == Vector2.INF or _trail_sample.distance_to(point) > TRAIL_SPACING * TRAIL_POINTS:
+		_clear_trail()
+		_trail_sample = point
+		trail.add_point(point)
+		trail.add_point(point)
+	while _trail_sample.distance_to(point) >= TRAIL_SPACING:
+		_trail_sample = _trail_sample.move_toward(point, TRAIL_SPACING)
+		trail.set_point_position(trail.get_point_count() - 1, _trail_sample)
+		trail.add_point(point)
+	trail.set_point_position(trail.get_point_count() - 1, point)
 	while trail.get_point_count() > TRAIL_POINTS:
 		trail.remove_point(0)
 

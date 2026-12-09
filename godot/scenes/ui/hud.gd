@@ -62,6 +62,7 @@ func _ready() -> void:
 	GameManager.bounced.connect(_on_bounced)
 	GameManager.selection_changed.connect(_on_selection_changed)
 	GameManager.state_changed.connect(_on_state_changed)
+	GameManager.admin_mode_changed.connect(_update_record_label)
 	GameManager.level_changed.connect(_on_level_changed)
 	GameManager.slowmo_changed.connect(func(active: bool) -> void: _set_power("slowmo", active))
 	GameManager.boost_changed.connect(func(active: bool) -> void: _set_power("boost", active))
@@ -83,7 +84,7 @@ func _ready() -> void:
 		get_tree().create_timer(0.8).timeout.connect(func() -> void:
 			_hint("start", "Variety never stops rolling. Click ahead of it to place a piece."))
 	_on_distance_changed(GameManager.distance)
-	best_label.text = "BEST  %d m" % maxi(GameManager.best, SaveManager.high_score)
+	_update_record_label()
 	_update_status()
 	_connect_ball.call_deferred()
 	_create_hotbar_notice()
@@ -233,6 +234,14 @@ func _on_selection_changed(_item: int, ramp_flipped: bool) -> void:
 
 func _on_state_changed(state: int) -> void:
 	if state == GameManager.State.PLAYING:
+		_update_record_label()
+
+func _update_record_label() -> void:
+	if GameManager.admin_run:
+		best_label.text = "INVINCIBLE" if GameManager.admin_active else "PRACTICE RUN"
+	elif GameManager.is_story_run():
+		best_label.text = String(StoryCampaign.CHAPTERS[GameManager.story_chapter].name).to_upper()
+	else:
 		best_label.text = "BEST  %d m" % maxi(GameManager.best, SaveManager.high_score)
 
 func _on_shield_changed(active: bool) -> void:
@@ -415,12 +424,14 @@ func _on_health_changed(value: int, max_value: int) -> void:
 		if child.get_meta("lost", false):
 			lost_before += 1
 		child.queue_free()
-	var full := UiArt.load_texture(SaveManager.get_variety_texture_path())
-	var cracked := UiArt.load_texture(SaveManager.get_variety_texture_path(SaveManager.selected_variety, true))
+	var skin := SaveManager.equipped_skin()
+	var full := UiArt.load_texture(VollSkin.texture_path(SaveManager.selected_variety, skin))
+	var cracked := UiArt.load_texture(VollSkin.texture_path(SaveManager.selected_variety, skin, true))
 	for i in max_value:
 		var icon := TextureRect.new()
 		var lost := i >= value
 		icon.texture = cracked if lost else full
+		icon.self_modulate = VollSkin.tint(skin)
 		icon.set_meta("lost", lost)
 		icon.custom_minimum_size = Vector2(40, 40)
 		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE

@@ -27,9 +27,12 @@ func setup(replay: Dictionary) -> void:
 	_final_distance = int(distances[0]) if not distances.is_empty() else 0
 	z_index = 4
 	var varieties: Array = replay.get("varieties", ["yellow"])
-	var tex := UiArt.load_texture(SaveManager.get_variety_texture_path(String(varieties[0]) if not varieties.is_empty() else "yellow"))
+	var variety := String(varieties[0]) if not varieties.is_empty() else "yellow"
+	var skin := VollSkin.from_replay(replay, 0)
+	var tex := UiArt.load_texture(VollSkin.texture_path(variety, skin))
 	_sprite = Sprite2D.new()
 	_sprite.texture = tex
+	_sprite.self_modulate = VollSkin.tint(skin)
 	if tex:
 		_sprite.scale = Vector2.ONE * (SPRITE_DIAMETER / maxf(tex.get_width(), 1.0))
 	_sprite.modulate = Color(0.75, 0.9, 1.0, GHOST_ALPHA)

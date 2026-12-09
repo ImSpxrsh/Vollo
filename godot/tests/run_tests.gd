@@ -20,6 +20,8 @@ func _run() -> void:
 		"test_trampoline_changes_fall",
 		"test_ball_rolls_and_scores",
 		"test_hazard_ends_run",
+		"test_admin_practice_run",
+		"test_ball_effect_positions",
 		"test_shield_absorbs_hit",
 		"test_pause_resume",
 		"test_hotbar_toggle",
@@ -40,6 +42,7 @@ func _run() -> void:
 		"test_clutch_only_near_hazards",
 		"test_bounce_enemy_away",
 		"test_shop_upgrades",
+		"test_shop_wardrobe",
 		"test_pause_restores_time_after_hitstop",
 		"test_versus_match",
 		"test_versus_setup_menu",
@@ -51,9 +54,10 @@ func _run() -> void:
 		"test_replay_roundtrip",
 		"test_map_builder_edit",
 		"test_watch_mode_bots",
+		"test_story_campaign_progression",
 	]
 	_backup_save()
-	var replays_before := ReplayStore.list()
+	ReplayStore.storage_dir = "user://test_replays_%d" % OS.get_process_id()
 	for test_name in tests:
 		await _reset()
 		var error: String = await call(test_name)
@@ -65,8 +69,8 @@ func _run() -> void:
 			print("FAIL ", test_name, ": ", error)
 	await _reset()
 	for path in ReplayStore.list():
-		if not replays_before.has(path):
-			ReplayStore.remove(path)
+		ReplayStore.remove(path)
+	DirAccess.remove_absolute(ReplayStore.storage_dir)
 	_restore_save()
 	print("%d passed, %d failed" % [_passes, _failures])
 	quit(_failures)
@@ -103,6 +107,7 @@ func _reset() -> void:
 	_gm().versus_watch = false
 	_gm().input_locked = false
 	_gm().custom_map = {}
+	_gm().story_chapter = -1
 	_gm().tutorial = false
 	_gm().ghost_replay = {}
 	_gm().map_from_builder = false
@@ -259,6 +264,53 @@ func test_hazard_ends_run() -> String:
 		if i < hearts - 1 and _gm().state != 1:
 			return "run ended after %d of %d hits" % [i + 1, hearts]
 	return "" if _gm().state == 3 else "losing every heart did not end the run"
+
+func test_admin_practice_run() -> String:
+	await _start_main()
+	_remove_hazards()
+	var start_health: int = _gm().health
+	var start_score: int = _sm().high_score
+	var start_coins: int = _sm().total_stars
+	var shortcut := InputEventKey.new()
+	shortcut.physical_keycode = KEY_I
+	shortcut.shift_pressed = true
+	shortcut.alt_pressed = true
+	shortcut.pressed = true
+	root.push_input(shortcut)
+	await _frames(3)
+	if not _gm().admin_active or _ball().collision_mask & WorldConst.LAYER_HAZARD:
+		return "the shortcut did not enable invincibility and hazard pass-through"
+	_ball().kill()
+	_ball().global_position.y = 900.0
+	await _frames(3)
+	if _gm().health != start_health or _ball().global_position.y > 500.0:
+		return "an invincible ball should bounce back from a fall without taking damage"
+	_gm().collect_star()
+	_gm().set_travelled(start_score + 1000)
+	root.push_input(shortcut)
+	await _frames(3)
+	if _gm().admin_active or not _gm().admin_run or not (_ball().collision_mask & WorldConst.LAYER_HAZARD):
+		return "switching invincibility off should restore collisions and keep practice status"
+	_gm().end_run()
+	if _sm().high_score != start_score or _sm().total_stars != start_coins:
+		return "practice runs must leave records and the wallet unchanged"
+	return ""
+
+func test_ball_effect_positions() -> String:
+	await _start_main()
+	var ball := _ball()
+	_main.position = Vector2(100, 60)
+	ball.private_visibility = WorldConst.VISIBILITY_PRIVATE[0]
+	var at := Vector2(400, 360)
+	ball._pop_sprite(load("res://assets/art/particle_bounce.png"), at, 0.3)
+	var sprite := _main.get_child(-1) as Sprite2D
+	if sprite == null or sprite.global_position != at or sprite.visibility_layer != ball.private_visibility:
+		return "bounce sprite should use the world position and player view"
+	ball._burst(at, Color.WHITE, 8, 60.0, 0.25)
+	var burst := _main.get_child(-1) as CPUParticles2D
+	if burst == null or burst.global_position != at or burst.visibility_layer != ball.private_visibility:
+		return "particle burst should use the world position and player view"
+	return ""
 
 func test_shield_absorbs_hit() -> String:
 	await _start_main()
@@ -422,6 +474,13 @@ func test_community_maps() -> String:
 		return "sanitize did not clamp values"
 	if String(clean.name).length() > 24:
 		return "sanitize did not trim the map name"
+	var upload := MapStore.parse_upload(JSON.stringify({"name": " My bridge ", "objects": clean.objects}))
+	if upload.get("map", {}).get("name", "") != "My bridge" or upload.map.objects != clean.objects:
+		return "valid exported map did not round-trip through upload"
+	if not MapStore.parse_upload('{"name":"Bad map","objects":[{"k":"coin"}]}').has("error"):
+		return "upload accepted a map object with no position"
+	if not MapStore.parse_upload(" ".repeat(MapStore.MAX_UPLOAD_BYTES + 1)).has("error"):
+		return "upload accepted an oversized file"
 	var menu: Node = load("res://scenes/ui/MainMenu.tscn").instantiate()
 	root.add_child(menu)
 	await _frames(2)
@@ -434,16 +493,20 @@ func test_community_maps() -> String:
 	await _frames(2)
 	var msg: Label = community.get("_message")
 	var offline_ok := msg.visible and msg.text.contains("server")
+	var has_upload := community.find_child("UploadMap", true, false) != null
 	community.queue_free()
+	if not has_upload:
+		return "community maps has no UPLOAD MAP button"
 	if not offline_ok:
 		return "community maps screen should explain when it's offline"
 	var builder: Node = load("res://scenes/ui/MapBuilder.tscn").instantiate()
 	root.add_child(builder)
 	await _frames(2)
 	var publish := builder.find_child("PublishButton", true, false)
+	var export := builder.find_child("ExportMap", true, false)
 	builder.queue_free()
-	if publish == null:
-		return "map builder has no PUBLISH button"
+	if publish == null or export == null:
+		return "map builder needs PUBLISH and EXPORT JSON buttons"
 	return ""
 
 func test_menu_instantiates() -> String:
@@ -701,6 +764,40 @@ func test_shop_upgrades() -> String:
 		return "spending coins lowered lifetime coin stats"
 	await _start_main()
 	var result := "" if _gm().max_health == 4 and _gm().health == 4 else "Extra Heart did not give 4 hearts"
+	save.reset_progress()
+	return result
+
+func test_shop_wardrobe() -> String:
+	var save := _sm()
+	save.reset_progress()
+	var look := {"paint": "79e6ab", "trail": "trail_aurora"}
+	if save.equip_skin(look):
+		return "equipped cosmetics before purchase"
+	save.add_coins(60)
+	if not save.buy_upgrade("paint_kit") or not save.buy_upgrade("trail_aurora") or save.coin_balance() != 5:
+		return "wardrobe purchases did not charge the correct amount"
+	if not save.equip_skin(look):
+		return "could not equip owned cosmetics"
+	var progress: Dictionary = save.progress_snapshot()
+	save.load_data()
+	if save.equipped_skin() != look:
+		return "wardrobe did not survive save and load"
+	save.reset_progress()
+	if not save.merge_progress(progress) or save.equipped_skin() != look:
+		return "wardrobe did not follow account progress to a fresh device"
+	var other_device := {"total_stars": 100, "coins_spent": 25, "upgrades": ["trail_ember"]}
+	if not save.merge_progress(other_device) or save.coin_balance() != 20 or not save.has_upgrade("trail_ember"):
+		return "independent cosmetic purchases merged without charging both devices' purchases"
+	await _start_main()
+	var ball := _ball()
+	var sprite := ball.get_node("Visual/Variety/Body") as Sprite2D
+	var trail := ball.get_node("Trail") as Line2D
+	var actual_skin: Dictionary = VollSkin.from_replay(_main.recorder.data, 0)
+	var result := ""
+	if not sprite.self_modulate.is_equal_approx(Color("79e6ab")) or not trail.gradient.sample(1.0).is_equal_approx(Color("61EFCCD0")):
+		result = "equipped body paint and trail did not apply to Voll"
+	elif actual_skin != look:
+		result = "the new replay did not record the equipped wardrobe"
 	save.reset_progress()
 	return result
 
@@ -1012,4 +1109,29 @@ func test_watch_mode_bots() -> String:
 	var pieces: int = _main.world.get_node("Items").get_child_count()
 	if pieces < 1 and _gm().state == 1:
 		return "the bots never placed anything"
+	return ""
+
+func test_story_campaign_progression() -> String:
+	var gm := _gm()
+	var save := _sm()
+	save.stats.story_completed = 0
+	var coins: int = save.total_stars
+	var score: int = save.high_score
+	gm.story_chapter = 0
+	gm.custom_map = StoryCampaign.make_map(0)
+	await _start_main()
+	gm.admin_run = true
+	gm.finish_course()
+	if save.story_completed() != 0 or save.total_stars != coins:
+		return "an assisted clear unlocked a chapter or awarded coins"
+	gm.start_run()
+	gm.collect_star()
+	gm.finish_course()
+	var reward := int(StoryCampaign.CHAPTERS[0].reward)
+	if save.story_completed() != 1 or save.total_stars != coins + reward + 1:
+		return "first chapter clear did not unlock the next course and bank its reward"
+	gm.start_run()
+	gm.finish_course()
+	if gm.story_reward != 0 or save.total_stars != coins + reward + 1 or save.high_score != score:
+		return "replaying a chapter paid its one-time bonus again or changed the high score"
 	return ""

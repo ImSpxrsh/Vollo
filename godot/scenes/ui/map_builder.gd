@@ -43,6 +43,8 @@ var _count_label: Label
 var _ui_hover := false
 var _dirty := false
 var _publishing := false
+var _export_dialog: FileDialog
+var _export_source := ""
 
 func _ready() -> void:
 	get_tree().paused = false
@@ -50,12 +52,13 @@ func _ready() -> void:
 	_gen = GENERATOR.new()
 	_build_world()
 	_build_ui()
+	_select_tool("low_wall")
 	if not MapStore.editing.is_empty():
 		_load_dict(MapStore.editing)
 		MapStore.editing = {}
+		_status.text = "Loaded %s. Use PLAY TEST to try it or PUBLISH to share it." % String(map.name)
 	else:
 		_load_dict({"name": "My Map", "objects": [{"k": "finish", "x": 4200}]})
-	_select_tool("low_wall")
 
 func _exit_tree() -> void:
 	if _gen:
@@ -190,6 +193,7 @@ func _build_ui() -> void:
 	info.add_child(_status)
 	_count_label = _label("", 14, C_GOLD)
 	info.add_child(_count_label)
+	info.add_child(_button("EXPORT JSON", export_map, "ExportMap"))
 	_refresh_load_menu()
 
 func _box() -> StyleBoxFlat:
@@ -411,6 +415,44 @@ func save_map() -> void:
 	_refresh_load_menu(path)
 	_update_status()
 
+func export_map() -> void:
+	var result := MapStore.parse_upload(JSON.stringify(to_dict()))
+	if result.has("error"):
+		_status.text = result.error
+		AudioManager.play("deny")
+		return
+	var source := JSON.stringify(result.map, "\t")
+	var filename := "%s.json" % MapStore.safe_name(String(result.map.name))
+	if OS.has_feature("web"):
+		JavaScriptBridge.download_buffer(source.to_utf8_buffer(), filename, "application/json")
+		_status.text = "Downloaded %s." % filename
+		AudioManager.play("buy")
+		return
+	_export_source = source
+	if _export_dialog == null:
+		_export_dialog = FileDialog.new()
+		_export_dialog.title = "Export Vollo map"
+		_export_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+		_export_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_export_dialog.use_native_dialog = true
+		_export_dialog.filters = PackedStringArray(["*.json ; Vollo map"])
+		_export_dialog.file_selected.connect(_write_export)
+		add_child(_export_dialog)
+	_export_dialog.current_file = filename
+	_export_dialog.popup_centered(Vector2i(700, 490))
+
+func _write_export(path: String) -> void:
+	if path.get_extension().to_lower() != "json":
+		path += ".json"
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null or not file.store_string(_export_source):
+		_status.text = "Couldn't write the map file."
+		AudioManager.play("deny")
+		return
+	file.close()
+	_status.text = "Exported %s." % path.get_file()
+	AudioManager.play("buy")
+
 ## Shares the map on COMMUNITY MAPS (needs a leaderboard login). Publishing again
 ## with the same name updates it.
 func publish_map() -> void:
@@ -428,14 +470,15 @@ func publish_map() -> void:
 		_status.text = "Log in on the LEADERBOARD screen first, then publish."
 		return
 	_publishing = true
-	MapStore.save(to_dict())
-	_status.text = "Publishing \"%s\"..." % String(map.name)
-	var res: Dictionary = await Leaderboard.publish_map(to_dict())
+	var draft := to_dict()
+	MapStore.save(draft)
+	_status.text = "Publishing \"%s\"..." % String(draft.name)
+	var res: Dictionary = await Leaderboard.publish_map(draft)
 	_publishing = false
 	if not is_inside_tree():
 		return
 	AudioManager.play("buy" if res.ok else "deny")
-	_status.text = ("Published! Everyone can play \"%s\" from COMMUNITY MAPS." % String(map.name)) if res.ok else ("Couldn't publish: %s" % String(res.get("error", "unknown error")))
+	_status.text = ("Published! Everyone can play \"%s\" from COMMUNITY MAPS." % String(draft.name)) if res.ok else ("Couldn't publish: %s" % String(res.get("error", "unknown error")))
 
 func _refresh_load_menu(select := "") -> void:
 	_load_menu.clear()

@@ -22,6 +22,7 @@ signal player_out(player: int)
 signal versus_over(winner: int, distances: Array)
 signal course_cleared
 signal tutorial_mistake
+signal admin_mode_changed
 
 const ITEM_NAMES := ["Trampoline", "Ramp", "Floor"]
 const ITEM_COST := [0.0, 0.0, 0.0]
@@ -56,11 +57,16 @@ var custom_map: Dictionary = {}
 var tutorial := false
 var map_from_builder := false
 var cleared := false
+var story_chapter := -1
+var story_reward := 0
+var story_menu_requested := false
 const MAIN_SCENE := "res://scenes/game/main.tscn"
 const BUILDER_SCENE := "res://scenes/ui/MapBuilder.tscn"
 const REPLAY_SCENE := "res://scenes/game/replay_player.tscn"
 const BOT_NAMES := ["EASY", "NORMAL", "HARD", "EXTREME"]
 var input_locked := false
+var admin_active := false
+var admin_run := false
 ## Optional gate for player 0's placements (used by the tutorial).
 ## Called as (item, world_pos, preview) and returns the position to build at,
 ## or null to refuse the placement.
@@ -134,6 +140,19 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	best = SaveManager.high_score
 
+func _unhandled_key_input(event: InputEvent) -> void:
+	if state != State.PLAYING or input_locked or versus or tutorial:
+		return
+	var key := event as InputEventKey
+	if key == null or not key.pressed or key.echo:
+		return
+	if key.physical_keycode != KEY_I or not key.alt_pressed or not key.shift_pressed:
+		return
+	get_viewport().set_input_as_handled()
+	admin_active = not admin_active
+	admin_run = true
+	admin_mode_changed.emit()
+
 func _process(delta: float) -> void:
 	trauma = maxf(0.0, trauma - delta * 1.6)
 	if state != State.PLAYING:
@@ -158,13 +177,19 @@ func player_count() -> int:
 func is_custom_run() -> bool:
 	return not custom_map.is_empty()
 
+func is_story_run() -> bool:
+	return StoryCampaign.has_chapter(story_chapter)
+
 func start_run() -> void:
+	admin_active = false
+	admin_run = false
 	trauma = 0.0
 	slowmo_left = 0.0
 	cleared = false
+	story_reward = 0
 	time_hold = 1.0
 	placement_filter = Callable()
-	if not versus and not is_custom_run():
+	if not versus:
 		SaveManager.begin_run()
 	var hearts := MAX_HEALTH + (1 if SaveManager.has_upgrade("extra_heart") and not versus and not is_custom_run() else 0)
 	var cd := 0.8 if SaveManager.has_upgrade("quick_hands") and not versus else 1.0
@@ -181,6 +206,7 @@ func start_run() -> void:
 
 func start_versus(variety_a: String, variety_b: String, bot := false, difficulty := 1, watch := false) -> void:
 	ghost_replay = {}
+	story_chapter = -1
 	versus = true
 	versus_bot = bot or watch
 	versus_watch = watch
@@ -211,11 +237,12 @@ func end_run(p := 0) -> void:
 	slowmo_left = 0.0
 	var p0 := players[0]
 	p0.alive = false
-	var is_new_best := p0.distance > SaveManager.high_score and not is_custom_run()
-	if is_custom_run():
-		SaveManager.add_coins(p0.stars)
-	else:
-		SaveManager.record_run(p0.distance, p0.bounces, p0.stars, p0.extra())
+	var is_new_best := p0.distance > SaveManager.high_score and not is_custom_run() and not admin_run
+	if not admin_run and not is_story_run():
+		if is_custom_run():
+			SaveManager.add_coins(p0.stars)
+		else:
+			SaveManager.record_run(p0.distance, p0.bounces, p0.stars, p0.extra())
 	best = SaveManager.high_score
 	add_trauma(0.8)
 	_set_state(State.GAME_OVER)
@@ -226,8 +253,12 @@ func finish_course() -> void:
 	if state != State.PLAYING or not is_custom_run():
 		return
 	cleared = true
-	SaveManager.stats["tutorial_done" if tutorial else "maps_cleared"] = 1 if tutorial else int(SaveManager.stats.get("maps_cleared", 0)) + 1
-	SaveManager.save_data()
+	if not admin_run:
+		if is_story_run():
+			story_reward = SaveManager.complete_story_chapter(story_chapter, stars)
+		else:
+			SaveManager.stats["tutorial_done" if tutorial else "maps_cleared"] = 1 if tutorial else int(SaveManager.stats.get("maps_cleared", 0)) + 1
+			SaveManager.save_data()
 	course_cleared.emit()
 	end_run(0)
 
@@ -238,6 +269,7 @@ func race_ghost(replay: Dictionary) -> void:
 		return
 	ghost_replay = replay
 	custom_map = {}
+	story_chapter = -1
 	tutorial = false
 	map_from_builder = false
 	versus = false
@@ -252,6 +284,16 @@ static func can_race(replay: Dictionary) -> bool:
 		and int(replay.get("seed", 0)) != 0 and (replay.get("frames", []) as Array).size() > 1
 
 func play_map(map: Dictionary, from_builder := false, is_tutorial := false) -> void:
+	story_chapter = -1
+	_load_map_run(map, from_builder, is_tutorial)
+
+func play_story(chapter: int) -> void:
+	if not StoryCampaign.has_chapter(chapter) or chapter > SaveManager.story_completed():
+		return
+	story_chapter = chapter
+	_load_map_run(StoryCampaign.make_map(chapter), false, false)
+
+func _load_map_run(map: Dictionary, from_builder: bool, is_tutorial: bool) -> void:
 	ghost_replay = {}
 	custom_map = map.duplicate(true)
 	map_from_builder = from_builder
@@ -265,20 +307,23 @@ func play_map(map: Dictionary, from_builder := false, is_tutorial := false) -> v
 
 func watch_replay(data: Dictionary) -> void:
 	ghost_replay = {}
+	story_chapter = -1
 	ReplayStore.pending = data
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	_set_state(State.MENU)
 	SceneTransition.change_scene(REPLAY_SCENE)
 
-func open_builder() -> void:
+func open_builder(draft: Dictionary = {}) -> void:
 	set_speed_mult(1)
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	custom_map = {}
 	ghost_replay = {}
+	story_chapter = -1
 	tutorial = false
 	versus = false
+	MapStore.editing = draft
 	_set_state(State.MENU)
 	SceneTransition.change_scene(BUILDER_SCENE)
 
@@ -338,7 +383,7 @@ func restart_run() -> void:
 	Engine.time_scale = 1.0
 	SceneTransition.reload_scene()
 
-func go_to_menu() -> void:
+func go_to_menu(show_chapters := false) -> void:
 	set_speed_mult(1)
 	get_tree().paused = false
 	Engine.time_scale = 1.0
@@ -348,11 +393,12 @@ func go_to_menu() -> void:
 	versus_watch = false
 	input_locked = false
 	ghost_replay = {}
+	story_chapter = -1
+	story_menu_requested = show_chapters
 	if map_from_builder and not custom_map.is_empty():
 		var back := custom_map
 		map_from_builder = false
-		open_builder()
-		MapStore.editing = back
+		open_builder(back)
 		return
 	custom_map = {}
 	tutorial = false
@@ -372,7 +418,7 @@ func set_travelled(meters: int, p := 0) -> void:
 		_check_versus_lead()
 
 func _check_awards(p := 0) -> void:
-	if state != State.PLAYING or versus or tutorial or p != 0:
+	if state != State.PLAYING or versus or tutorial or admin_run or is_story_run() or p != 0:
 		return
 	var p0 := players[0]
 	var live := p0.extra()

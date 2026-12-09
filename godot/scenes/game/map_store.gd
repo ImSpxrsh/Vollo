@@ -111,6 +111,7 @@ const TUTORIAL_LESSONS := [
 ]
 
 const MAX_OBJECTS := 600
+const MAX_UPLOAD_BYTES := 160 * 1024
 const KINDS := ["low_wall", "hang_wall", "spikes_low", "spikes_high", "enemy", "grump", "coin",
 	"shield", "slowmo", "booster", "bridge", "finish", "ground"]
 ## Allowed range for each numeric field a map object can have.
@@ -134,14 +135,44 @@ static func sanitize(map: Variant) -> Dictionary:
 			continue
 		var clean := {"k": String(obj.k)}
 		for field: String in FIELD_RANGES:
-			if (obj as Dictionary).has(field):
-				var v: Variant = obj[field]
-				if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
-					var r: Array = FIELD_RANGES[field]
-					clean[field] = clampf(float(v), float(r[0]), float(r[1]))
+				var value: Variant = (obj as Dictionary).get(field)
+				if (value is int or value is float) and is_finite(float(value)):
+					var bounds: Array = FIELD_RANGES[field]
+					clean[field] = clampf(float(value), float(bounds[0]), float(bounds[1]))
 		if clean.has("x"):
 			(out.objects as Array).append(clean)
 	return out
+
+static func parse_upload(source: String) -> Dictionary:
+	if source.to_utf8_buffer().size() > MAX_UPLOAD_BYTES:
+		return {"error": "Choose a JSON map under 160 KB."}
+	var json := JSON.new()
+	if json.parse(source) != OK or not json.data is Dictionary:
+		return {"error": "Choose a Vollo map exported as a JSON file."}
+	var raw: Dictionary = json.data
+	var name: Variant = raw.get("name")
+	var objects: Variant = raw.get("objects")
+	if not name is String or not objects is Array:
+		return {"error": "The map file needs a name and a list of objects."}
+	var map_name := String(name).strip_edges()
+	if map_name.is_empty() or map_name.length() > 24:
+		return {"error": "Use a map name between 1 and 24 characters."}
+	for character in map_name:
+		if character.unicode_at(0) < 32:
+			return {"error": "Use a map name on a single line."}
+	if objects.is_empty() or objects.size() > MAX_OBJECTS:
+		return {"error": "The map must have 1–%d objects." % MAX_OBJECTS}
+	var map := sanitize(raw)
+	if map.objects.size() != objects.size():
+		return {"error": "The map contains an unknown object or a missing position."}
+	var finish_count := 0
+	for object: Dictionary in map.objects:
+		if object.k == "finish":
+			finish_count += 1
+	if finish_count > 1:
+		return {"error": "A map can have only one finish flag."}
+	map.name = map_name
+	return {"map": map}
 
 static func safe_name(map_name: String) -> String:
 	var out := ""

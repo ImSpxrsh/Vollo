@@ -198,7 +198,7 @@ func _apply_profile(res: Dictionary) -> void:
 	account_changed.emit()
 
 func _on_run_over(distance: int, _best: int, _is_new_best: bool, _bounces: int) -> void:
-	if GameManager.versus or GameManager.is_custom_run() or not is_logged_in() or distance <= online_best:
+	if GameManager.versus or GameManager.is_custom_run() or GameManager.admin_run or not is_logged_in() or distance <= online_best:
 		return
 	submit(distance)
 
