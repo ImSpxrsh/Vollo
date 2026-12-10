@@ -7,6 +7,7 @@ const VERSUS_SETUP := preload("res://scenes/ui/VersusSetup.tscn")
 const LEADERBOARD_MENU := preload("res://scenes/ui/LeaderboardMenu.tscn")
 const REPLAYS_MENU := preload("res://scenes/ui/ReplaysMenu.tscn")
 const COMMUNITY_MENU := preload("res://scenes/ui/CommunityMapsMenu.tscn")
+const STORY_MENU := preload("res://scenes/story/StoryMenu.tscn")
 const BACKDROP_MARGIN := Vector2(70, 40)
 
 @onready var grid_rect: ColorRect = $BackgroundLayer/Grid
@@ -37,6 +38,9 @@ func _ready() -> void:
 	_add_team_card()
 	_update_best()
 	_start_title_bob()
+	if GameManager.story_menu_requested:
+		GameManager.story_menu_requested = false
+		_open_sub_menu(STORY_MENU)
 
 func _add_team_card() -> void:
 	var card := PanelContainer.new()
@@ -146,6 +150,7 @@ func _add_varieties_button() -> void:
 	leaderboard_button.pressed.connect(open_leaderboard)
 	shop_button.add_sibling(leaderboard_button)
 	tutorial_button = _menu_button("TutorialButton", "TUTORIAL", open_tutorial)
+	var story_button := _menu_button("StoryButton", "STORY MODE", open_story)
 	var replays_button := _menu_button("ReplaysButton", "REPLAYS", open_replays)
 	var builder_button := _menu_button("BuilderButton", "MAP BUILDER", open_builder)
 	var community_button := _menu_button("CommunityButton", "COMMUNITY MAPS", open_community)
@@ -155,7 +160,7 @@ func _add_varieties_button() -> void:
 	_grid.add_theme_constant_override("h_separation", 8)
 	_grid.add_theme_constant_override("v_separation", 8)
 	new_game_button.add_sibling(_grid)
-	var order: Array[Control] = [tutorial_button, versus_button, varieties_button, shop_button, leaderboard_button, replays_button, builder_button, community_button]
+	var order: Array[Control] = [story_button, tutorial_button, versus_button, varieties_button, shop_button, leaderboard_button, replays_button, builder_button, community_button]
 	for n in ["OptionsButton", "CreditsButton", "ExitButton"]:
 		var b := new_game_button.get_parent().get_node_or_null(n) as Control
 		if b:
@@ -212,6 +217,12 @@ func open_tutorial() -> void:
 	AudioManager.play("go")
 	GameManager.play_map(MapStore.TUTORIAL, false, true)
 
+func open_story() -> void:
+	if sub_menu != null:
+		return
+	AudioManager.play("click")
+	_open_sub_menu(STORY_MENU)
+
 func open_builder() -> void:
 	if sub_menu != null:
 		return
@@ -253,7 +264,9 @@ func _add_title_ball() -> void:
 
 func _update_title_ball() -> void:
 	if _title_ball:
-		_title_ball.texture = UiArt.load_texture(SaveManager.get_variety_texture_path())
+		var skin := SaveManager.equipped_skin()
+		_title_ball.texture = UiArt.load_texture(VollSkin.texture_path(SaveManager.selected_variety, skin))
+		_title_ball.self_modulate = VollSkin.tint(skin)
 
 func _update_best() -> void:
 	var best := SaveManager.high_score

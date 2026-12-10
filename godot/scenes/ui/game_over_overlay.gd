@@ -42,8 +42,10 @@ func _ready() -> void:
 	GameManager.state_changed.connect(_on_state_changed)
 	bounce_back_button.pressed.connect(restart)
 	main_menu_button.pressed.connect(go_to_menu)
-	var dead := UiArt.load_texture(SaveManager.get_variety_texture_path(SaveManager.selected_variety, true))
+	var skin := SaveManager.equipped_skin()
+	var dead := UiArt.load_texture(VollSkin.texture_path(SaveManager.selected_variety, skin, true))
 	dead_icon.texture = dead
+	dead_icon.self_modulate = VollSkin.tint(skin)
 	dead_icon.visible = dead != null
 	var cap := UiArt.load_texture(UiArt.KEYCAP_SPACE)
 	space_cap.texture = cap
@@ -84,6 +86,9 @@ func _ready() -> void:
 	replay_row.add_child(_race_button)
 	if GameManager.map_from_builder:
 		main_menu_button.text = "Back to Builder"
+	elif GameManager.is_story_run():
+		main_menu_button.text = "Chapter Select"
+		verdict_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_best_before_run = SaveManager.high_score
 
 ## Warm farm-style header and readable verdict, matching the VOLL title on the
@@ -116,24 +121,31 @@ func _on_run_over(distance: int, best: int, is_new_best: bool, bounces: int) -> 
 	last_bounces = bounces
 	stars_label.text = "COINS  %d THIS RUN  ·  %d TOTAL" % [GameManager.stars, SaveManager.total_stars]
 	var lines: Array[String] = []
-	for award_id in SaveManager.run_awards:
-		var award := SaveManager.get_award(award_id)
-		var variety := SaveManager.variety_for_award(award_id)
-		var reward := ("  →  %s unlocked" % SaveManager.get_variety_name(variety)) if not variety.is_empty() else ""
-		lines.append("★ %s%s" % [String(award.get("name", award_id)).to_upper(), reward])
+	if not GameManager.admin_run and not GameManager.is_story_run():
+		for award_id in SaveManager.run_awards:
+			var award := SaveManager.get_award(award_id)
+			var variety := SaveManager.variety_for_award(award_id)
+			var reward := ("  →  %s unlocked" % SaveManager.get_variety_name(variety)) if not variety.is_empty() else ""
+			lines.append("★ %s%s" % [String(award.get("name", award_id)).to_upper(), reward])
 	_awards_label.text = "\n".join(PackedStringArray(lines))
 	_awards_label.visible = not lines.is_empty()
 	var progress_lines := PackedStringArray()
-	for line in [_best_delta_text(distance, best, is_new_best), _next_award_text()]:
-		if not String(line).is_empty():
-			progress_lines.append(line)
+	if not GameManager.admin_run and not GameManager.is_custom_run():
+		for line in [_best_delta_text(distance, best, is_new_best), _next_award_text()]:
+			if not String(line).is_empty():
+				progress_lines.append(line)
 	_progress_label.text = "\n".join(progress_lines)
 	_progress_label.visible = not progress_lines.is_empty()
 	_online_label.text = _online_text(distance)
 	_online_label.visible = not _online_label.text.is_empty()
 	_apply_course_header()
-	_replay_button.visible = not GameManager.tutorial
-	_race_button.visible = not GameManager.is_custom_run() and not GameManager.versus
+	if GameManager.admin_run:
+		_progress_label.text = "Practice run · rewards and records disabled"
+		_progress_label.visible = true
+		stars_label.visible = false
+	best_value.get_parent().visible = not GameManager.admin_run and not GameManager.is_story_run()
+	_replay_button.visible = not GameManager.tutorial and not GameManager.admin_run
+	_race_button.visible = not GameManager.is_custom_run() and not GameManager.versus and not GameManager.admin_run
 	show_results()
 
 func _best_delta_text(distance: int, best: int, is_new_best: bool) -> String:
@@ -148,6 +160,9 @@ func _apply_course_header() -> void:
 	header_label.visible = true
 	if _header_art:
 		_header_art.visible = false
+	if GameManager.is_story_run():
+		_apply_story_results()
+		return
 	if GameManager.cleared:
 		header_label.text = "TUTORIAL COMPLETE!" if GameManager.tutorial else "COURSE CLEAR!"
 		_progress_label.text = "You're ready for the real thing. Press PLAY on the menu!" if GameManager.tutorial else "You beat %s." % String(GameManager.custom_map.get("name", "this map"))
@@ -155,6 +170,32 @@ func _apply_course_header() -> void:
 		header_label.text = "OUT OF BOUNCE!"
 		_progress_label.text = "Map: %s" % String(GameManager.custom_map.get("name", "custom"))
 	_progress_label.visible = true
+
+func _apply_story_results() -> void:
+	var chapter := GameManager.story_chapter
+	var entry: Dictionary = StoryCampaign.CHAPTERS[chapter]
+	var last_chapter := chapter == StoryCampaign.CHAPTERS.size() - 1
+	var cleared := GameManager.cleared
+	var practice := GameManager.admin_run
+	if cleared:
+		header_label.text = "STORY COMPLETE!" if last_chapter else "CHAPTER CLEAR!"
+		if practice:
+			header_label.text = "PRACTICE CLEAR!"
+		else:
+			var coins := GameManager.stars + GameManager.story_reward
+			_progress_label.text = "%d coins banked" % coins
+			if GameManager.story_reward > 0:
+				_progress_label.text += " · %d first-clear bonus" % GameManager.story_reward
+	else:
+		header_label.text = "OUT OF BOUNCE!"
+		_progress_label.text = "Reach the signal flag to bank your coins."
+	_progress_label.visible = true
+	stars_label.visible = not practice
+	stars_label.text = "%s  ·  %d COINS FOUND" % [String(entry.name).to_upper(), GameManager.stars]
+	bounce_back_button.text = "NEXT CHAPTER" if _can_continue_story() else ("PLAY AGAIN" if cleared else "RETRY CHAPTER")
+
+func _can_continue_story() -> bool:
+	return GameManager.is_story_run() and GameManager.story_reward > 0 and StoryCampaign.has_chapter(GameManager.story_chapter + 1)
 
 func watch_replay() -> void:
 	if not shown or _leaving:
@@ -185,7 +226,7 @@ func race_this_run() -> void:
 	GameManager.race_ghost(data)
 
 func _online_text(distance: int) -> String:
-	if GameManager.is_custom_run():
+	if GameManager.is_custom_run() or GameManager.admin_run:
 		return ""
 	if not Leaderboard.is_configured() or GameManager.versus:
 		return ""
@@ -198,7 +239,7 @@ func _online_text(distance: int) -> String:
 	return ""
 
 func _on_score_posted(online_best: int, rank: int) -> void:
-	if _online_label == null or not shown:
+	if _online_label == null or not shown or GameManager.admin_run or GameManager.is_custom_run():
 		return
 	_online_label.text = "NEW ONLINE BEST  ·  WORLD RANK  #%d" % rank if rank > 0 else "Online best %d m" % online_best
 	_online_label.visible = true
@@ -266,6 +307,9 @@ func _set_distance_text(v: float) -> void:
 	distance_label.text = "%d m" % int(round(v))
 
 func _run_verdict() -> String:
+	if GameManager.is_story_run():
+		var entry: Dictionary = StoryCampaign.CHAPTERS[GameManager.story_chapter]
+		return String(entry.ending if GameManager.cleared and not GameManager.admin_run else entry.hint)
 	if last_new_best:
 		return "FRESH FIELDS! VOLL HAS NEVER ROLLED THIS FAR."
 	if last_distance < 20:
@@ -303,14 +347,17 @@ func restart() -> void:
 		return
 	_leaving = true
 	AudioManager.play("click")
-	GameManager.restart_run()
+	if _can_continue_story():
+		GameManager.go_to_menu(true)
+	else:
+		GameManager.restart_run()
 
 func go_to_menu() -> void:
 	if not shown or _leaving:
 		return
 	_leaving = true
 	AudioManager.play("click")
-	GameManager.go_to_menu()
+	GameManager.go_to_menu(GameManager.is_story_run())
 
 func _on_state_changed(state: int) -> void:
 	if state == GameManager.State.PLAYING:

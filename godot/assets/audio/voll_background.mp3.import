@@ -12,7 +12,7 @@ dest_files=["res://.godot/imported/voll_background.mp3-54809e20b6f8222c02cf2db8d
 
 [params]
 
-loop=false
+loop=true
 loop_offset=0
 bpm=0
 beat_count=0

@@ -57,6 +57,8 @@ func _ready() -> void:
 		add_child(recorder)
 		var who := Leaderboard.username if Leaderboard.is_logged_in() else "YOU"
 		var mode := "map" if GameManager.is_custom_run() else "solo"
+		if GameManager.is_story_run():
+			mode = "story"
 		recorder.setup([ball], $LevelGenerator, mode, [who])
 
 ## Rebuilds the course from the ghost replay's seed and adds the ghost ball.
@@ -83,6 +85,8 @@ func _setup_background_crossfade() -> void:
 	backdrop.modulate = Color.WHITE
 
 func _on_level_changed(_number: int, _level_name: String, new_theme: int) -> void:
+	if GameManager.is_story_run():
+		new_theme = GameManager.story_chapter
 	new_theme = posmod(new_theme, LEVEL_BACKGROUNDS.size())
 	if new_theme == _current_theme:
 		return

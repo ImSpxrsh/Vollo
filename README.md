@@ -2,6 +2,17 @@ Voll is a smiley ball that never stops rolling. Build trampolines ramps and floo
 
 Find it on https://xxsparshroy.itch.io/vollo
 
+## Playing Vollo
+
+Open `godot/project.godot` in Godot 4.7 and press **F6** to run the current scene or **F5** to launch the game.
+
+- **Story Mode** follows Voll through four courses in The Lantern Road. Clear each chapter to unlock the next and earn a first-clear coin bonus.
+- **Shop → Wardrobe** lets you preview and equip custom paint and trails.
+- **Settings → Soundtrack** lists the built-in tracks. Starting a run starts the Don Toliver playlist, which shuffles without repeating a song until the playlist cycles. You can add MP3, Ogg Vorbis, and WAV files from your device. Desktop builds also import M4A using FFmpeg.
+- **Community Maps → Upload Map** opens a Vollo JSON file in the Map Builder for editing and playtesting. Use **Publish** while signed into the leaderboard to share it online. Use **Export JSON** in the builder to save a shareable file.
+
+Run the Godot regression suite from the repository root with `godot --headless --path godot --script res://tests/run_tests.gd`.
+
 Assets
 https://c4.wallpaperflare.com/wallpaper/91/36/840/stardew-valley-digital-art-chickens-night-daylight-hd-wallpaper-preview.jpg 
 https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRM9gVQDYBI0T5xotgybOJadZQxK-RIaLGh3hd0H4-X7-vQH9owy7rhY2w&s=10
