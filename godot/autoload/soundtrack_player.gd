@@ -2,6 +2,7 @@ extends AudioStreamPlayer
 
 signal library_changed
 signal playback_changed
+signal import_started
 signal import_completed(message: String)
 
 const LIBRARY_DIR := "user://soundtrack"
@@ -14,9 +15,38 @@ const BUILT_IN_TRACKS := [
 	{"title": "Lantern Run", "path": "res://assets/audio/lantern_run.mp3"},
 	{"title": "After the Hills", "path": "res://assets/audio/after_the_hills.mp3"},
 ]
+const GAMEPLAY_DIR := "res://assets/audio/don_toliver"
+const GAMEPLAY_TRACKS := {
+	"OCTANE": {
+		"all_the_signs": "All The Signs (feat. Teezo Touchdown)",
+		"atm": "ATM",
+		"body": "Body",
+		"call_back": "Call Back",
+		"e85": "E85",
+		"excavator": "Excavator",
+		"gemstone": "Gemstone",
+		"k9": "K9 (feat. SahBabii)",
+		"long_way_to_calabasas": "Long Way To Calabasas",
+		"opposite": "OPPOSITE",
+		"pleasures_mine": "Pleasure’s Mine",
+		"rendezvous": "Rendezvous (feat. Yeat)",
+		"rosary": "Rosary (feat. Travis Scott)",
+		"secondhand": "Secondhand (feat. Rema)",
+		"sweet_home": "Sweet Home",
+		"tiramisu": "Tiramisu",
+		"tmu": "TMU",
+		"tuition": "Tuition",
+	},
+	"NITROUS": {
+		"vogue": "VOGUE (feat. Tame Impala & FKA Twigs)",
+	},
+}
 
 var tracks: Array[Dictionary] = []
 var current_track := -1
+var _gameplay_music_started := false
+var _gameplay_queue: Array[String] = []
+var _shuffle_rng := RandomNumberGenerator.new()
 var _browser_input: JavaScriptObject
 var _browser_reader: JavaScriptObject
 var _browser_changed: JavaScriptObject
@@ -25,6 +55,9 @@ var _browser_read: JavaScriptObject
 var _browser_index := 0
 var _imported: Array[String] = []
 var _import_errors: Array[String] = []
+var _importing := false
+var _conversion_pid := -1
+var _conversion_path := ""
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -50,6 +83,7 @@ func play_track(index: int, remember := true) -> bool:
 	var audio := _load_audio(path)
 	if audio == null:
 		return false
+	_gameplay_queue.erase(path)
 	stream = audio
 	stream_paused = false
 	current_track = index
@@ -65,7 +99,16 @@ func skip_track(step: int) -> void:
 	if tracks.size() == 1 and step < 0:
 		seek(0.0)
 		return
+	if step > 0 and _gameplay_music_started and _play_next_gameplay_track(true):
+		return
 	_play_available(current_track + step, step, true)
+
+func start_gameplay_music() -> void:
+	if _gameplay_music_started:
+		return
+	_gameplay_music_started = true
+	if not stream_paused:
+		_play_next_gameplay_track()
 
 func toggle_pause() -> void:
 	if playing:
@@ -90,8 +133,12 @@ func remove_current_track() -> Error:
 	return OK
 
 func import_tracks(paths: PackedStringArray) -> void:
+	if _importing:
+		return
+	_importing = true
 	_imported.clear()
 	_import_errors.clear()
+	import_started.emit()
 	for path in paths:
 		var filename := path.get_file()
 		var file := FileAccess.open(path, FileAccess.READ)
@@ -101,8 +148,64 @@ func import_tracks(paths: PackedStringArray) -> void:
 		if file.get_length() > MAX_FILE_BYTES:
 			_import_errors.append(_file_size_error(filename))
 			continue
+		if filename.get_extension().to_lower() == "m4a":
+			file.close()
+			await _import_m4a(path)
+			continue
 		_import_track(filename, file.get_buffer(file.get_length()))
 	_finish_import()
+
+func _import_m4a(path: String) -> void:
+	var filename := path.get_file()
+	var ffmpeg := _find_ffmpeg()
+	if ffmpeg.is_empty():
+		_import_errors.append("Install FFmpeg to import %s." % filename)
+		return
+	_conversion_path = OS.get_temp_dir().path_join("vollo-%d-%d.mp3" % [OS.get_process_id(), Time.get_ticks_usec()])
+	_conversion_pid = OS.create_process(ffmpeg, PackedStringArray([
+		"-nostdin", "-loglevel", "error", "-n", "-protocol_whitelist", "file",
+		"-f", "mov", "-i", ProjectSettings.globalize_path(path), "-map", "0:a:0",
+		"-map_metadata", "-1", "-ac", "2", "-c:a", "libmp3lame", "-q:a", "4",
+		"-fs", str(MAX_FILE_BYTES), _conversion_path,
+	]))
+	if _conversion_pid > 0:
+		while OS.is_process_running(_conversion_pid):
+			await get_tree().process_frame
+	var file: FileAccess
+	if _conversion_pid > 0 and OS.get_process_exit_code(_conversion_pid) == 0:
+		file = FileAccess.open(_conversion_path, FileAccess.READ)
+	if file == null:
+		_import_errors.append("Could not read audio from %s." % filename)
+	elif file.get_length() >= MAX_FILE_BYTES:
+		_import_errors.append(_file_size_error(filename))
+	else:
+		_import_track(filename.get_basename() + ".mp3", file.get_buffer(file.get_length()))
+	if file:
+		file.close()
+	_clear_conversion()
+
+static func _find_ffmpeg() -> String:
+	var windows := OS.has_feature("windows")
+	var binary := "ffmpeg.exe" if windows else "ffmpeg"
+	var dirs := OS.get_environment("PATH").split(";" if windows else ":", false)
+	if OS.has_feature("macos"):
+		dirs.append_array(PackedStringArray(["/opt/homebrew/bin", "/usr/local/bin"]))
+	for dir in dirs:
+		var path := dir.path_join(binary)
+		if path.is_absolute_path() and FileAccess.file_exists(path):
+			return path
+	return ""
+
+func _clear_conversion() -> void:
+	if _conversion_pid > 0 and OS.is_process_running(_conversion_pid):
+		OS.kill(_conversion_pid)
+	if not _conversion_path.is_empty() and FileAccess.file_exists(_conversion_path):
+		DirAccess.remove_absolute(_conversion_path)
+	_conversion_pid = -1
+	_conversion_path = ""
+
+func _exit_tree() -> void:
+	_clear_conversion()
 
 func pick_browser_files() -> bool:
 	if _browser_input != null:
@@ -210,6 +313,7 @@ func _finish_import() -> void:
 		message += _import_errors[0]
 		if _import_errors.size() > 1:
 			message += " %d other files skipped." % (_import_errors.size() - 1)
+	_importing = false
 	import_completed.emit(message)
 
 func _refresh_library() -> void:
@@ -218,6 +322,16 @@ func _refresh_library() -> void:
 	for track: Dictionary in BUILT_IN_TRACKS:
 		if ResourceLoader.exists(String(track.path)):
 			tracks.append({"path": track.path, "title": track.title, "local": false})
+	for album: String in GAMEPLAY_TRACKS:
+		for filename: String in GAMEPLAY_TRACKS[album]:
+			var path := GAMEPLAY_DIR.path_join(filename + ".mp3")
+			if ResourceLoader.exists(path):
+				tracks.append({
+					"path": path,
+					"title": GAMEPLAY_TRACKS[album][filename],
+					"album": album,
+					"local": false,
+				})
 	if DirAccess.dir_exists_absolute(LIBRARY_DIR):
 		for filename in DirAccess.get_files_at(LIBRARY_DIR):
 			if EXTENSIONS.has(filename.get_extension().to_lower()):
@@ -236,7 +350,30 @@ func _play_available(first: int, step: int, remember: bool) -> void:
 			return
 
 func _on_finished() -> void:
-	_play_available(current_track + 1, 1, false)
+	if not _gameplay_music_started or not _play_next_gameplay_track():
+		_play_available(current_track + 1, 1, false)
+
+func _play_next_gameplay_track(remember := false) -> bool:
+	if _gameplay_queue.is_empty():
+		for track: Dictionary in tracks:
+			if track.has("album"):
+				_gameplay_queue.append(track.path)
+		# Draw from the end of a shuffled queue, avoiding a repeat when it refills.
+		for index in range(_gameplay_queue.size() - 1, 0, -1):
+			var other := _shuffle_rng.randi_range(0, index)
+			var path := _gameplay_queue[other]
+			_gameplay_queue[other] = _gameplay_queue[index]
+			_gameplay_queue[index] = path
+		if _gameplay_queue.size() > 1 and _find_track(_gameplay_queue.back()) == current_track:
+			var last := _gameplay_queue.size() - 1
+			var first := _gameplay_queue[0]
+			_gameplay_queue[0] = _gameplay_queue[last]
+			_gameplay_queue[last] = first
+	while not _gameplay_queue.is_empty():
+		var path: String = _gameplay_queue.pop_back()
+		if play_track(_find_track(path), remember):
+			return true
+	return false
 
 func _save_selection(path: String) -> void:
 	var settings := ConfigFile.new()

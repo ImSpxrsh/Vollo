@@ -201,6 +201,7 @@ func start_run() -> void:
 	Engine.time_scale = base_time_scale()
 	get_tree().paused = false
 	_set_state(State.PLAYING)
+	AudioManager.soundtrack.start_gameplay_music()
 	for i in player_count():
 		players[i].emit_all()
 

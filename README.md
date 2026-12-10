@@ -8,7 +8,7 @@ Open `godot/project.godot` in Godot 4.7 and press **F6** to run the current scen
 
 - **Story Mode** follows Voll through four courses in The Lantern Road. Clear each chapter to unlock the next and earn a first-clear coin bonus.
 - **Shop → Wardrobe** lets you preview and equip custom paint and trails.
-- **Settings → Soundtrack** includes the Vollo soundtrack and lets you add MP3, Ogg Vorbis, and WAV files from your device.
+- **Settings → Soundtrack** lists the built-in tracks. Starting a run starts the Don Toliver playlist, which shuffles without repeating a song until the playlist cycles. You can add MP3, Ogg Vorbis, and WAV files from your device. Desktop builds also import M4A using FFmpeg.
 - **Community Maps → Upload Map** opens a Vollo JSON file in the Map Builder for editing and playtesting. Use **Publish** while signed into the leaderboard to share it online. Use **Export JSON** in the builder to save a shareable file.
 
 Run the Godot regression suite from the repository root with `godot --headless --path godot --script res://tests/run_tests.gd`.

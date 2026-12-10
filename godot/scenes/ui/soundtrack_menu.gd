@@ -8,26 +8,34 @@ extends MarginContainer
 @onready var _next: Button = %Next
 @onready var _remove: Button = %Remove
 @onready var _file_dialog: FileDialog = %ChooseMusic
+@onready var _add_files: Button = %AddFiles
 
 func _ready() -> void:
 	var soundtrack := AudioManager.soundtrack
 	soundtrack.library_changed.connect(_refresh_library)
 	soundtrack.playback_changed.connect(_refresh_playback)
+	soundtrack.import_started.connect(_on_import_started)
 	soundtrack.import_completed.connect(_on_import_completed)
 	_list.item_selected.connect(_play_track)
 	_pause.pressed.connect(soundtrack.toggle_pause)
 	_previous.pressed.connect(soundtrack.skip_track.bind(-1))
 	_next.pressed.connect(soundtrack.skip_track.bind(1))
-	%AddFiles.pressed.connect(_choose_files)
+	_add_files.pressed.connect(_choose_files)
 	_remove.pressed.connect(_remove_track)
 	_file_dialog.files_selected.connect(soundtrack.import_tracks)
+	if not OS.has_feature("web"):
+		_file_dialog.filters = PackedStringArray(["*.m4a, *.mp3, *.ogg, *.wav ; Audio files"])
+		$Layout/Formats.text = "Add MP3, Ogg Vorbis, WAV, or M4A (requires FFmpeg)."
 	_refresh_library()
 
 func _refresh_library() -> void:
 	_list.clear()
 	for track: Dictionary in AudioManager.soundtrack.tracks:
 		var index := _list.add_item(String(track.title))
-		_list.set_item_tooltip(index, "Imported music" if bool(track.local) else "Vollo soundtrack")
+		var source := "Imported music" if bool(track.local) else "Vollo soundtrack"
+		if track.has("album"):
+			source = "Don Toliver · %s" % String(track.album)
+		_list.set_item_tooltip(index, source)
 	_refresh_playback()
 
 func _refresh_playback() -> void:
@@ -64,7 +72,12 @@ func _choose_files() -> void:
 		_file_dialog.popup_centered_ratio(0.72)
 
 func _on_import_completed(message: String) -> void:
+	_add_files.disabled = false
 	_status.text = message
+
+func _on_import_started() -> void:
+	_add_files.disabled = true
+	_status.text = "Adding music…"
 
 func _remove_track() -> void:
 	var result := AudioManager.soundtrack.remove_current_track()
