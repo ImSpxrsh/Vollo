@@ -60,7 +60,7 @@ shields, slow-motion clocks and speed boosters.
 
 ## Extras
 
-- **Unlocks.** 11 awards unlock 12 ball colors. Coins buy five permanent upgrades, plus custom paint and trails in the
+- **Unlocks.** Voll starts yellow, and 11 awards unlock 11 more colors. Coins buy five permanent upgrades, plus custom paint and trails in the
   wardrobe.
 - **Online play.** An account needs only a name and a password. It gives you the leaderboard and map publishing, and your
   progress follows you between devices.
